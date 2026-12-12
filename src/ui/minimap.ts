@@ -129,7 +129,7 @@ export class Minimap {
     }
 
     // Itinéraire vers le repère (D310), sous tous les pictogrammes.
-    if (s.route && s.waypoint) drawRoute(ctx, view, s.route, 3, 10);
+    if (s.route && s.waypoint) drawRoute(ctx, view, s.route, 3.5, 10);
 
     // Véhicules garés proches : les voitures (partout) en petits points, les deux-roues (à chercher) en losanges plus gros.
     ctx.strokeStyle = "#fff8e6";

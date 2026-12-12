@@ -264,8 +264,8 @@ export class RoadGraph {
     return r.np[i]! + 2;
   }
 
-  /** Arête carrossable la plus proche de (x, y) à moins de `maxDist`, ou null. */
-  nearest(x: number, y: number, maxDist: number): RoadHit | null {
+  /** Arête carrossable la plus proche de (x, y) à moins de `maxDist`, ou null. `accept` : ne garder que les arêtes qu'il accepte. */
+  nearest(x: number, y: number, maxDist: number, accept?: (e: number) => boolean): RoadHit | null {
     let best: RoadHit | null = null;
     const seen = new Set<number>();
     for (const l of this.slots) {
@@ -281,6 +281,7 @@ export class RoadGraph {
             const ref = l.slot * SHIFT + i;
             if (seen.has(ref) || !this.drivable(ref)) continue;
             seen.add(ref);
+            if (accept && !accept(ref)) continue;
             const h = this.closest(l.r, i, x, y);
             if (h.dist <= maxDist && (!best || h.dist < best.dist)) best = { edge: ref, s: h.s, dist: h.dist, x: h.x, y: h.y };
           }

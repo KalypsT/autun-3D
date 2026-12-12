@@ -8531,3 +8531,39 @@ rendues avec le logo (Bangers, Luckiest Guy, Titan One, Bowlby One, Lilita One, 
 `OFL-anton.txt`, ce que la licence permet) : `python3 tools/logo/make_art.py` refait logo et jaquette sans rien télécharger. Comme avant, la
 police ne sert qu'à fabriquer les images ; elle n'est pas embarquée dans le jeu. Plus étroite que la police de repli, elle laisse voir la
 flèche de la cathédrale sur la jaquette.
+
+## 2026-12-12 — D340. Guidage en véhicule : trait absent de la minimap (correction de D310)
+
+**Contexte** : l'utilisateur signale que le trait du guidage n'apparaît pas sur la minimap en véhicule. Mesures sur les vraies données :
+l'A* lui-même marche (299 trajets routiers sur 300, 0,35 ms en moyenne) et suit bien une conduite simulée, mais sur 400 trajets entre
+points pris au hasard dans la ville, 11 % n'avaient **aucun itinéraire en véhicule** (4 % à pied). Trois causes, plus un défaut de lecture :
+- **Repère rattaché à une arête où l'on ne peut pas entrer** : le repère se rattachait à l'arête carrossable la plus proche (jusqu'à
+  300 m), sans vérifier qu'on pouvait l'atteindre. Sans demi-tour ni sens interdit, certaines sont des pièges : près du Champ de Mars,
+  autour de (-64, -100), c'est un sens unique de 19 m qui *sort* d'une impasse ; un petit bout de route isolé vers (1650, 620). Tout
+  repère posé à côté donnait « pas d'itinéraire », quel que soit le départ.
+- **Départ à plus de 80 m de toute rue** (moto dans un parc, voiture sur une grande place) : pas de départ, pas de trait.
+- **Recalcul qui échoue** (écart de plus de 25 m) : l'ancien trait était effacé.
+- **Lecture** : le compteur (D104), qui n'apparaît qu'en véhicule, chevauchait d'environ 13 px le bas à droite du disque ; le trait brique
+  se lisait mal sur les toits saumon et brique.
+
+**Choix**
+- **Réseau principal** (`roadReach`, `src/core/guide.ts`, logique pure) : une fois le graphe complet chargé, plus grande composante
+  fortement connexe des sens de parcours (Kosaraju itératif, quelques millisecondes). Une arête vaut comme **arrivée** si un de ses sens
+  est atteignable depuis cette composante, comme **départ** si un de ses sens y mène (plus de 99 % des arêtes dans les deux cas : les
+  impasses à double sens restent valables, l'itinéraire pouvant partir dans les deux sens). `RoadGraph.nearest` prend un filtre
+  facultatif ; le guidage en véhicule rattache le départ et le repère avec ces filtres.
+- **Départ cherché à 80 m, puis 300 m** (`START_REACH`) : le trait rejoint la rue la plus proche en ligne droite, comme il rejoint déjà le
+  repère.
+- **Dernier trait gardé** quand on s'est écarté et que le recalcul échoue : il part du joueur et rejoint l'ancien itinéraire. Il n'est
+  effacé que pour un repère neuf (ou un changement de mode) sans itinéraire : la flèche au bord reste alors, comme en D310.
+- **Affichage** : le compteur est décalé à côté du disque, sans le chevaucher (`left` + 118 px, `top` 111 px) ; l'heure ne se décale
+  plus en véhicule (elle reste centrée sous la minimap, le compteur ne la touche pas). Le trait reçoit un liseré encre à 70 % autour du
+  bord crème, sur la minimap et la carte agrandie ; il passe de 3 à 3,5 px sur la minimap.
+
+**Mesuré** : sur les mêmes 400 trajets au hasard, 396 itinéraires en véhicule au lieu de 355 (mieux qu'à pied : 384).
+
+**Vérifié** : `src/core/guide.test.ts` (le piège du Champ de Mars écarté, réseau conservé, 97 % de trajets au hasard au moins) ;
+`src/game/route-guide.test.ts` (nouveau : repère près du Champ de Mars, départ à plus de 80 m d'une rue, trait gardé quand le recalcul
+échoue, trait effacé pour un repère neuf inatteignable ; trois de ces tests échouent sur l'ancien code). Capture
+`docs/captures/d340-guidage-vehicule.jpg` (en voiture, repère près du Champ de Mars ; en voiture et à pied, repère au nord-ouest).
+**À juger sur le téléphone** : place du compteur, lisibilité du trait.

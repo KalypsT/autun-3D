@@ -5,13 +5,16 @@ import { worldToScreen, type MapView } from "../core/mapview";
 const CREAM = "#fff8e6";
 const ROUTE = "#d9472b";
 const INK = "#1b1f27";
+/** Liseré extérieur du trait : l'encre, un peu transparente pour ne pas alourdir la carte. */
+const ROUTE_EDGE = "rgba(27, 31, 39, 0.7)";
 /** Pastille du dernier véhicule : bleu nuit, comme la flèche du joueur. */
 const VEHICLE = "#1f4a63";
 const OCHRE = "#f1b24a";
 
 /**
- * Trait de l'itinéraire : brique bordé de crème, comme le repère. `width` : épaisseur du trait (px CSS). Les segments loin de la vue
- * (`margin` px au-delà du cadre) ne sont pas tracés.
+ * Trait de l'itinéraire : brique bordé de crème, comme le repère, avec un liseré encre à l'extérieur pour qu'il se détache des toits
+ * saumon et brique du fond de carte. `width` : épaisseur du trait (px CSS). Les segments loin de la vue (`margin` px au-delà du cadre)
+ * ne sont pas tracés.
  */
 export function drawRoute(ctx: CanvasRenderingContext2D, view: MapView, points: readonly number[], width: number, margin = 40): void {
   if (points.length < 4) return;
@@ -34,8 +37,11 @@ export function drawRoute(ctx: CanvasRenderingContext2D, view: MapView, points: 
   ctx.save();
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
+  ctx.strokeStyle = ROUTE_EDGE;
+  ctx.lineWidth = width + 5;
+  ctx.stroke(path);
   ctx.strokeStyle = CREAM;
-  ctx.lineWidth = width + 2.5;
+  ctx.lineWidth = width + 3;
   ctx.stroke(path);
   ctx.strokeStyle = ROUTE;
   ctx.lineWidth = width;
