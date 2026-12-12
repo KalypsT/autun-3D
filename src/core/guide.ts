@@ -247,3 +247,94 @@ export function routeProgress(points: readonly number[], x: number, y: number, f
   }
   return best;
 }
+
+/** Où l'on peut rattacher les bouts d'un itinéraire routier : arêtes où l'on peut arriver (`goal`), d'où l'on peut repartir (`start`). */
+export interface RoadReach {
+  goal(e: number): boolean;
+  start(e: number): boolean;
+}
+
+/**
+ * Le réseau routier principal vu des deux bouts de l'itinéraire. Sans demi-tour ni sens interdit, certaines arêtes sont des pièges :
+ * un sens unique qui sort d'une impasse (on peut le quitter, jamais y entrer), un bout de route isolé de tout. Rattacher le repère à
+ * l'une d'elles, c'est n'avoir aucun itinéraire, quel que soit le départ. Analogie : un GPS qui pose l'arrivée sur la sortie d'un
+ * parking plutôt que sur la rue d'à côté.
+ *
+ * On prend la plus grande composante fortement connexe des sens de parcours (Kosaraju, itératif) : une arête vaut comme arrivée si un
+ * de ses sens est atteignable depuis cette composante, comme départ si un de ses sens y mène. Calculé une fois, le graphe complet chargé
+ * (≈ 5 000 sens à Autun, quelques millisecondes).
+ */
+export function roadReach(road: RoadGraph, slots: Iterable<number>): RoadReach {
+  const moves: number[] = [];
+  for (const slot of slots) for (const e of road.edgesOfSlot(slot)) for (const d of [0, 1]) if (road.canGo(e * 2 + d)) moves.push(e * 2 + d);
+  const succ = new Map<number, number[]>(), pred = new Map<number, number[]>();
+  for (const m of moves) {
+    const out: number[] = [];
+    road.next(m, out);
+    succ.set(m, out);
+    for (const n of out) {
+      const p = pred.get(n);
+      if (p) p.push(m);
+      else pred.set(n, [m]);
+    }
+  }
+  // Premier passage : ordre de fin de visite (parcours en profondeur sur une pile explicite).
+  const visited = new Set<number>();
+  const order: number[] = [];
+  for (const m0 of moves) {
+    if (visited.has(m0)) continue;
+    visited.add(m0);
+    const stack = [m0], at = [0];
+    while (stack.length > 0) {
+      const m = stack[stack.length - 1]!, next = succ.get(m) ?? [];
+      const i = at[at.length - 1]!;
+      if (i < next.length) {
+        at[at.length - 1] = i + 1;
+        const n = next[i]!;
+        if (!visited.has(n)) {
+          visited.add(n);
+          stack.push(n);
+          at.push(0);
+        }
+      } else {
+        order.push(m);
+        stack.pop();
+        at.pop();
+      }
+    }
+  }
+  // Second passage, sur le graphe inversé dans l'ordre inverse : chaque visite est une composante ; on garde la plus grande.
+  const comp = new Set<number>();
+  let best: number[] = [];
+  for (let k = order.length - 1; k >= 0; k--) {
+    const m0 = order[k]!;
+    if (comp.has(m0)) continue;
+    comp.add(m0);
+    const members = [m0];
+    for (let j = 0; j < members.length; j++) {
+      for (const p of pred.get(members[j]!) ?? []) {
+        if (comp.has(p)) continue;
+        comp.add(p);
+        members.push(p);
+      }
+    }
+    if (members.length > best.length) best = members;
+  }
+  if (best.length === 0) return { goal: () => true, start: () => true };
+  const spread = (links: Map<number, number[]>): Set<number> => {
+    const seen = new Set(best), edges = new Set<number>();
+    const queue = [...best];
+    for (let j = 0; j < queue.length; j++) {
+      const m = queue[j]!;
+      edges.add(m >> 1);
+      for (const n of links.get(m) ?? []) {
+        if (seen.has(n)) continue;
+        seen.add(n);
+        queue.push(n);
+      }
+    }
+    return edges;
+  };
+  const goal = spread(succ), start = spread(pred);
+  return { goal: (e) => goal.has(e), start: (e) => start.has(e) };
+}

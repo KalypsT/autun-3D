@@ -1,5 +1,5 @@
 import { loadNavCell, loadNavIndex } from "../data/nav";
-import { findGuide, pedGuide, polylineLength, roadGuide, routeProgress, type GuideEnd } from "../core/guide";
+import { findGuide, pedGuide, polylineLength, roadGuide, roadReach, routeProgress, type GuideEnd, type RoadReach } from "../core/guide";
 import { NavGraph } from "../core/nav-graph";
 import type { Waypoint } from "../core/waypoint";
 
@@ -15,8 +15,11 @@ const OFF_ROUTE = 25;
 const RECOMPUTE_S = 1.2;
 /** Le repère est atteint : plus de trait sous cette distance (m). */
 const ARRIVED = 18;
-/** Distance de recherche de l'arête la plus proche, au départ et au repère (m). */
-const START_REACH = 80;
+/**
+ * Distance de recherche de l'arête la plus proche, au départ et au repère (m). Au départ, on cherche d'abord près, puis plus loin (une
+ * moto au milieu d'un parc, à plus de 80 m de toute rue, a quand même son trait : il rejoint la rue la plus proche en ligne droite).
+ */
+const START_REACH = [80, 300] as const;
 const GOAL_REACH = 300;
 
 /**
@@ -26,6 +29,8 @@ const GOAL_REACH = 300;
  */
 export class RouteGuide {
   private readonly nav = new NavGraph();
+  /** Arêtes routières où rattacher le départ et le repère (réseau principal, sans piège de sens unique), calculées au chargement. */
+  private reach: RoadReach | null = null;
   private loading: Promise<void> | null = null;
   private loaded = false;
   private key = "";
@@ -48,6 +53,7 @@ export class RouteGuide {
       .then((index) => Promise.all(index.cells.map((c) => loadNavCell(c.id).then((cell) => this.nav.add(cell)))))
       .then(
         () => {
+          this.reach = roadReach(this.nav.road, Array.from(this.nav.cells.values(), (l) => l.slot));
           this.loaded = true;
           this.onReady?.();
         },
@@ -86,25 +92,36 @@ export class RouteGuide {
     let need = key !== this.key;
     if (!need && this.full.length >= 4) {
       const p = routeProgress(this.full, s.x, s.y, Math.max(0, this.seg - 2));
-      if (p.off > OFF_ROUTE) need = true;
-      else this.follow(p.seg, p.x, p.y, p.along, wp);
+      if (p.off > OFF_ROUTE) {
+        need = true;
+        // En attendant le recalcul (ou s'il échoue), le trait part du joueur et rejoint l'itinéraire.
+        if (this.points && this.points.length >= 4) this.points = [s.x, s.y, ...this.points.slice(2)];
+      } else this.follow(p.seg, p.x, p.y, p.along, wp);
     } else if (!need) need = true;
     if (need && (key !== this.key || this.cooldown <= 0)) {
+      const fresh = key !== this.key;
       this.key = key;
       this.cooldown = RECOMPUTE_S;
-      this.compute(wp, s, mode);
+      this.compute(wp, s, mode, fresh);
     }
   }
 
-  private compute(wp: Waypoint, s: GuideState, mode: "foot" | "road"): void {
+  /** `fresh` : nouveau repère ou changement de mode (sinon, recalcul parce qu'on s'est écarté du trait). */
+  private compute(wp: Waypoint, s: GuideState, mode: "foot" | "road", fresh: boolean): void {
     const t0 = performance.now();
-    const nearest = (x: number, y: number, r: number): GuideEnd | null =>
-      mode === "road" ? this.nav.road.nearest(x, y, r) : this.nav.nearest(x, y, r);
-    const from = nearest(s.x, s.y, START_REACH), to = nearest(wp.x, wp.y, GOAL_REACH);
+    const reach = this.reach;
+    // En véhicule, le départ doit pouvoir rejoindre le réseau principal et le repère en être atteignable (pas la sortie d'un parking).
+    const nearest = (x: number, y: number, r: number, end: "start" | "goal"): GuideEnd | null =>
+      mode === "road" ? this.nav.road.nearest(x, y, r, reach ? (e) => reach[end](e) : undefined) : this.nav.nearest(x, y, r);
+    let from: GuideEnd | null = null;
+    for (const r of START_REACH) if ((from = nearest(s.x, s.y, r, "start"))) break;
+    const to = nearest(wp.x, wp.y, GOAL_REACH, "goal");
     const g = mode === "road" ? roadGuide(this.nav.road) : pedGuide(this.nav);
     const r = from && to ? findGuide(g, from, to, s.vehicleHeading === null ? {} : { heading: s.vehicleHeading }) : null;
     this.lastMs = performance.now() - t0;
     if (!r) {
+      // Écarté du trait et pas de nouvel itinéraire : on garde l'ancien (rattaché au joueur par `update`) plutôt que de tout effacer.
+      if (!fresh && this.points) return;
       // Pas d'itinéraire (loin de toute rue, repère en pleine mer…) : la minimap garde sa flèche au bord.
       this.clear();
       return;

@@ -2453,3 +2453,11 @@ Cadrage (D91) après ta balade : bâtiments non reconnaissables, ponts et riviè
 **Police du titre : Anton (26 novembre 2026)** (D339)
 - Pricedown étant payante, le logo et la jaquette sont faits avec **Anton**, police libre que tu as choisie parmi huit. Le fichier est dans le dépôt : `python3 tools/logo/make_art.py` refait tout.
 ![Jaquette et logo](docs/captures/d339-intro-logo.jpg)
+
+**Guidage en véhicule : le trait n'apparaissait pas sur la minimap (12 décembre 2026)** (D340)
+- Cause principale : en véhicule, le repère se rattachait à la route la plus proche même quand on ne peut pas y entrer (par exemple un sens unique qui sort d'une impasse, près du Champ de Mars). Il n'y avait alors aucun itinéraire, donc aucun trait. Le repère et le départ ne se rattachent plus qu'au réseau où l'on peut circuler.
+- Le départ est aussi cherché jusqu'à 300 m d'une rue (au lieu de 80 m), et le dernier trait reste affiché quand un recalcul échoue au lieu de disparaître.
+- Sur 400 trajets au hasard : 396 itinéraires en véhicule au lieu de 355.
+- Le compteur de vitesse ne recouvre plus le bas de la minimap, et le trait a un liseré sombre pour mieux se détacher des toits.
+- À faire de ton côté : essayer en voiture et à moto sur le téléphone, dire si la place du compteur et la lisibilité du trait te vont.
+![En voiture, repère près du Champ de Mars ; en voiture et à pied, repère au nord-ouest](docs/captures/d340-guidage-vehicule.jpg)
