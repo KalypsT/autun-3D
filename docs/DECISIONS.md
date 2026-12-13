@@ -8567,3 +8567,48 @@ points pris au hasard dans la ville, 11 % n'avaient **aucun itinéraire en véhi
 échoue, trait effacé pour un repère neuf inatteignable ; trois de ces tests échouent sur l'ancien code). Capture
 `docs/captures/d340-guidage-vehicule.jpg` (en voiture, repère près du Champ de Mars ; en voiture et à pied, repère au nord-ouest).
 **À juger sur le téléphone** : place du compteur, lisibilité du trait.
+
+## 2026-12-13 — D341. Police : témoins crédibles et étoiles selon la gravité (révise D70, D80)
+
+**Contexte** : l'utilisateur trouve la police trop vite alertée et le niveau de recherche trop rapide à monter : un crime sans témoin
+ne devrait pas être signalé, et les étoiles ne devraient monter que si les infractions deviennent plus graves, pas par simple cumul.
+Ce que faisait le code :
+- **Témoins** : « un passant vivant dans un cercle » (`queryCircle`, 25 à 40 m), **sans ligne de vue** (à travers les immeubles) ; la
+  **victime** elle-même comptait (frapper quelqu'un seul dans une ruelle était signalé) ; **tout témoin appelait** ; l'appel partait au bout
+  de 6 s **même si le témoin avait été tué** entre-temps.
+- **Cumul** : passant renversé, gendarme bousculé et voiture de police percutée ajoutaient **+1 étoile** à chaque fois (une fenêtre de 3 s
+  seulement), jusqu'à 3 ; le meurtre, +1 à chaque nouveau, jusqu'à 5. Trois passants renversés à quelques secondes d'intervalle faisaient
+  trois étoiles.
+
+**Choix**
+- **Gravité** (`CRIMES[c].level`, `src/core/wanted.ts`) : le niveau de recherche est **le plus grave atteint**, sans rien ajouter ; refaire
+  la même infraction remet la piste à jour mais ne fait pas monter.
+  - ★ délit : vol de véhicule, vol avec conducteur, excès de vitesse et feu rouge sous les yeux de la police, passant renversé, agression,
+    vol à l'arraché, voiture de police percutée, gendarme bousculé ;
+  - ★★ délit grave : refus d'obtempérer, coup de feu en public, explosion, gendarme frappé (nouveau : `assault_cop`), meurtre ;
+  - ★★★ tirer sur la police (nouveau : `shoot_cop`, gendarme blessé par balle ou par explosion), ou tuerie ;
+  - ★★★★ gendarme tué ; ★★★★★ second gendarme tué, ou tuerie qui continue.
+- **Deux montées par répétition seulement**, parce que ce sont des crimes de plus en plus graves : la **tuerie** (`SPREE`) : les meurtres
+  signalés des 2 dernières minutes s'additionnent (victimes comprises : une explosion qui en tue trois en compte trois), 3 meurtres font
+  trois étoiles, 6 en font cinq ; et les **gendarmes tués** depuis que le joueur est recherché (`COP_KILLS_5` = 2 : cinq étoiles). Les deux
+  compteurs sont oubliés quand le niveau retombe à zéro. Deux signalements d'un même meurtre (un témoin près du tireur, un autre près de
+  la victime touchée de loin, D208) ont la même heure d'infraction et ne s'additionnent pas.
+- **Témoins** (`PedSim.witnesses`) : un passant **debout** (ni trébuchant, ni à terre : la victime qu'on vient de frapper ou de renverser ne
+  compte pas ; pas les gendarmes) qui **voit la scène sans mur** (yeux à 1,6 m, milieu du corps de l'auteur à 1,1 m, toits compris comme pour la
+  police, D216), à moins de 25 m (`WITNESS.sight`). Un coup de feu se voit à 40 m et **s'entend** sans le voir à 15 m ; une explosion se
+  voit à 40 m et s'entend à 25 m. Le conducteur qu'on sort de sa voiture (et le vendeur du camion, le conducteur du petit train) reste un
+  témoin désigné (`WitnessScope.victim`), même à terre.
+- **Tout le monde n'appelle pas** (`CRIMES[c].call`) : 35 % pour un passant renversé, 50 % pour un gendarme bousculé, 60 % pour une
+  agression, 80 % pour un vol à l'arraché, 100 % pour un vol de voiture avec conducteur et pour tout crime (arme, explosion, meurtre). Chaque
+  témoin tire au sort, du plus proche au plus loin ; le premier qui se décide appelle. Tirage reproductible (`PoliceController`, graine fixe).
+- **Le témoin doit tenir jusqu'au bout de l'appel** : l'appel garde l'emplacement et l'identité du passant ; au bout des 6 s, s'il est mort
+  ou a disparu, l'appel est perdu (`Wanted.present`, `Wanted.dropped`).
+- Inchangés : la perte des étoiles (zone de recherche, délais), les voitures envoyées par niveau, l'armement à quatre et cinq étoiles, les
+  infractions de conduite que seule la police constate.
+
+**Vérifié** : `src/core/wanted.test.ts` (gravité de chaque infraction, dix séries de délits restent une étoile, tuerie, double
+signalement, gendarmes tués, témoin disparu) ; `src/game/police.test.ts` (sans témoin rien, témoin tué avant d'appeler, conducteur tué,
+probabilité d'appel pour un délit et certitude pour un crime, gendarme frappé deux étoiles et blessé par balle trois) ;
+`src/core/pedestrians-combat.test.ts` (témoins derrière un mur écartés sur la vraie carte, à portée d'oreille sans condition de vue,
+victime à terre écartée, gendarmes jamais témoins).
+**À juger en jeu** : les rayons (25, 40, 15 m) et les probabilités d'appel sont des réglages, faciles à changer dans `src/core/wanted.ts`.

@@ -46,6 +46,7 @@ function soak(seed: number, minutes: number): Report {
   traffic.setPeds(peds);
   const wanted = new Wanted();
   const police = new PoliceController(wanted, colliders, () => nav.graph.road, () => signals, () => traffic);
+  police.bystanders = peds;
   const health = new Health();
   const bot = new CombatBot(peds, colliders, seed);
   const pickups = new Pickups();
@@ -75,7 +76,7 @@ function soak(seed: number, minutes: number): Report {
       for (let k = 0; k < r.fxCount; k++) fx.tracer(r.shots[k]!.x0, r.shots[k]!.y0, 1.3, r.shots[k]!.x1, r.shots[k]!.y1, 1.3);
     }
     // La police réelle ; ses gendarmes sont dans les emplacements réservés (cibles et dessin) ; ses tirs retirent des points de vie au tireur.
-    police.update(DT, { x, y, vx: 0, vy: 0, heading: 0, speed: 0, driving: false, vehicle: null, pedHits: 0, pedHitSpeed: 0, witnesses: (px, py, rad) => peds.queryCircle(px, py, rad, []) });
+    police.update(DT, { x, y, vx: 0, vy: 0, heading: 0, speed: 0, driving: false, vehicle: null, pedHits: 0, pedHitSpeed: 0 });
     seen.fill(0);
     for (const o of police.officers.list) {
       if (o.slot >= OFFICER.max) rep.bad.push("emplacement hors limite");

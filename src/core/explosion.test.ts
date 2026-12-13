@@ -48,7 +48,7 @@ describe("explosion (D111)", () => {
   });
 
   it("une explosion en public est une infraction signalée par les passants, au moins deux étoiles", () => {
-    expect(CRIMES.explosion.min).toBe(2);
-    expect(CRIMES.explosion.civilians).toBe(true);
+    expect(CRIMES.explosion.level).toBe(2);
+    expect(CRIMES.explosion.call).toBe(1);
   });
 });

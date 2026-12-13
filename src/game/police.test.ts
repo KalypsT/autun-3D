@@ -5,9 +5,9 @@ import { Signals } from "../core/signals";
 import { buildColliders } from "../core/world";
 import { GENDARMERIE } from "../core/police";
 import { waterDepth } from "../core/shore";
-import { Wanted } from "../core/wanted";
+import { CALL_DELAY, Wanted } from "../core/wanted";
 import { NavManager } from "./nav-manager";
-import { ARREST_SPAWN, PoliceController, type PolicePlayer } from "./police";
+import { ARREST_SPAWN, PoliceController, SEEN, type Bystanders, type PolicePlayer } from "./police";
 import { Traffic } from "./traffic";
 
 const world = loadRealWorld();
@@ -25,7 +25,33 @@ function setup(capacity: number): { traffic: Traffic; police: PoliceController; 
   return { traffic, police, wanted };
 }
 
-const foot = (x: number, y: number): PolicePlayer => ({ x, y, vx: 0, vy: 0, heading: 0, speed: 0, driving: false, vehicle: null, pedHits: 0, pedHitSpeed: 0, witnesses: () => 0 });
+const foot = (x: number, y: number): PolicePlayer => ({ x, y, vx: 0, vy: 0, heading: 0, speed: 0, driving: false, vehicle: null, pedHits: 0, pedHitSpeed: 0 });
+
+/** Des passants pour les essais : emplacement = indice, identité = indice + 100 ; tous voient tout (pas de murs). */
+class FakeCrowd implements Bystanders {
+  readonly peds: { x: number; y: number; alive: boolean }[] = [];
+  add(x: number, y: number): number {
+    this.peds.push({ x, y, alive: true });
+    return this.peds.length - 1;
+  }
+  witnesses(x: number, y: number, _z: number | undefined, sight: number, hear: number, out: number[]): number {
+    const r = Math.max(sight, hear);
+    let n = 0;
+    this.peds.forEach((p, i) => {
+      if (p.alive && Math.hypot(p.x - x, p.y - y) <= r) {
+        out.push(i);
+        n++;
+      }
+    });
+    return n;
+  }
+  idOf(slot: number): number {
+    return slot + 100;
+  }
+  present(slot: number, id: number): boolean {
+    return !!this.peds[slot]?.alive && id === slot + 100;
+  }
+}
 
 function run(traffic: Traffic, police: PoliceController, seconds: number, p: PolicePlayer, each?: () => void): void {
   for (let k = 0; k < seconds * 60; k++) {
@@ -70,48 +96,115 @@ describe("police dans le jeu (J4-4)", () => {
 
   it("une infraction sous les yeux de la police compte tout de suite ; loin d'elle, seul l'appel d'un témoin compte (après 6 s)", () => {
     const { traffic, police, wanted } = setup(0);
-    // Pas de police du tout : le vol d'un véhicule garé passe inaperçu, le vol avec conducteur est signalé.
+    // Pas de police du tout : le vol d'un véhicule garé passe inaperçu, le vol avec conducteur est signalé (le conducteur témoigne).
     police.crime("theft", 0, 0, false);
     expect(wanted.stars).toBe(0);
-    police.crime("carjack", 0, 0, true);
+    police.crime("carjack", 0, 0, { ...SEEN, victim: -1 });
     expect(wanted.stars).toBe(0);
     expect(wanted.pendingCalls).toBe(1);
     run(traffic, police, 7, foot(0, 0));
     expect(wanted.stars).toBe(1);
-    // Une voiture en poursuite arrive : un vol sous ses yeux ne change rien à une étoile, renverser un passant en ajoute une.
+    // Une voiture en poursuite arrive : renverser un passant sous ses yeux ne fait pas monter (D341), un coup de feu, si.
     run(traffic, police, 60, foot(-10, -40));
     expect(wanted.seen).toBe(true);
     const p = { ...foot(-10, -40), driving: true, pedHits: 1, pedHitSpeed: 8 };
     police.update(DT, p);
+    police.update(DT, p);
+    expect(wanted.stars).toBe(1);
+    police.crime("gunfire", -10, -40, false);
     expect(wanted.stars).toBe(2);
     traffic.dispose();
   }, 120000);
 
-  it("violence (J5-4) : sans témoin personne n'appelle ; avec un passant à portée l'agression fait une étoile et le meurtre deux après 6 s ; un passant tué par le véhicule du joueur est un meurtre", () => {
+  it("D341 : sans témoin, aucun signalement ; avec un passant qui voit, le meurtre est signalé après 6 s ; un passant tué par le véhicule du joueur est un meurtre", () => {
     const { traffic, police, wanted } = setup(0);
-    // Personne autour : rien.
-    police.crime("murder", 0, 0, false);
+    const crowd = new FakeCrowd();
+    police.bystanders = crowd;
+    // Personne autour (ou trop loin) : rien, quel que soit le crime.
+    crowd.add(200, 0);
+    for (const c of ["murder", "assault", "gunfire", "hit_ped"] as const) police.crime(c, 0, 0, SEEN);
+    expect(wanted.pendingCalls).toBe(0);
     run(traffic, police, 8, foot(0, 0));
     expect(wanted.stars).toBe(0);
-    // Un témoin : l'agression compte après le délai (une étoile), le meurtre ensuite (deux).
-    police.crime("assault", 0, 0, true);
+    // Un témoin à 10 m : le meurtre est signalé après le délai.
+    crowd.add(10, 0);
+    police.crime("murder", 0, 0, SEEN);
     expect(wanted.stars).toBe(0);
-    run(traffic, police, 7, foot(0, 0));
-    expect(wanted.stars).toBe(1);
-    police.crime("murder", 0, 0, true);
-    run(traffic, police, 7, foot(0, 0));
+    run(traffic, police, CALL_DELAY + 1, foot(0, 0));
     expect(wanted.stars).toBe(2);
-    // Un passant tué au volant : la police absente, un témoin à moins de 40 m appelle ; sans témoin, rien.
+    // Un passant tué au volant : la police absente, un témoin qui voit appelle ; sans témoin, rien.
     const w2 = setup(0);
-    const killed = (witnesses: number): PolicePlayer => ({ ...foot(0, 0), driving: true, pedHits: 1, pedHitSpeed: 14, pedKills: 1, witnesses: () => witnesses });
-    w2.police.update(DT, killed(0));
+    const c2 = new FakeCrowd();
+    w2.police.bystanders = c2;
+    const killed: PolicePlayer = { ...foot(0, 0), driving: true, pedHits: 1, pedHitSpeed: 14, pedKills: 1 };
+    w2.police.update(DT, killed);
     expect(w2.wanted.pendingCalls).toBe(0);
-    w2.police.update(DT, killed(3));
+    c2.add(5, 5);
+    w2.police.update(DT, killed);
     expect(w2.wanted.pendingCalls).toBeGreaterThan(0);
     for (let i = 0; i < 7 * 60; i++) w2.police.update(DT, { ...foot(0, 0), driving: true });
-    expect(w2.wanted.stars).toBeGreaterThanOrEqual(2);
+    expect(w2.wanted.stars).toBe(2);
     traffic.dispose();
     w2.traffic.dispose();
+  }, 120000);
+
+  it("D341 : un témoin tué avant d'avoir appelé ne signale rien ; le conducteur tué après un vol de voiture non plus", () => {
+    const { traffic, police, wanted } = setup(0);
+    const crowd = new FakeCrowd();
+    police.bystanders = crowd;
+    const only = crowd.add(8, 0);
+    police.crime("murder", 0, 0, SEEN);
+    expect(wanted.pendingCalls).toBe(1);
+    crowd.peds[only]!.alive = false;
+    run(traffic, police, CALL_DELAY + 1, foot(0, 0));
+    expect(wanted.stars).toBe(0);
+    expect(wanted.dropped).toBe(1);
+    // Le conducteur sorti de sa voiture (emplacement connu), seul témoin, tué avant d'appeler.
+    const driver = crowd.add(2, 0);
+    police.crime("carjack", 0, 0, { ...SEEN, victim: driver });
+    expect(wanted.pendingCalls).toBe(1);
+    crowd.peds[driver]!.alive = false;
+    run(traffic, police, CALL_DELAY + 1, foot(0, 0));
+    expect(wanted.stars).toBe(0);
+    traffic.dispose();
+  }, 120000);
+
+  it("D341 : tous les témoins n'appellent pas pour un délit, mais toujours pour un crime", () => {
+    const { traffic, police, wanted } = setup(0);
+    const crowd = new FakeCrowd();
+    police.bystanders = crowd;
+    crowd.add(5, 0);
+    // Cent passants renversés devant un seul témoin : il appelle parfois (environ un tiers), pas à chaque fois.
+    let calls = 0;
+    for (let k = 0; k < 100; k++) {
+      police.crime("hit_ped", 0, 0, SEEN);
+      calls += wanted.pendingCalls;
+      wanted.clear();
+    }
+    expect(calls).toBeGreaterThan(15);
+    expect(calls).toBeLessThan(60);
+    // Un meurtre devant ce témoin : appel à coup sûr.
+    for (let k = 0; k < 20; k++) {
+      const before = wanted.pendingCalls;
+      police.crime("murder", 0, 0, SEEN);
+      expect(wanted.pendingCalls).toBe(before + 1);
+    }
+    traffic.dispose();
+  }, 120000);
+
+  it("D341 : frapper un gendarme fait deux étoiles, le blesser par balle trois", () => {
+    const punch = setup(0);
+    const o = punch.police.officers.spawn(3, 4, 0, 1, 9)!;
+    punch.police.officers.hurt(o.slot, 10, 0, 1, 1, false);
+    punch.police.update(DT, foot(0, 0));
+    expect(punch.wanted.stars).toBe(2);
+    const shot = setup(0);
+    const o2 = shot.police.officers.spawn(3, 4, 0, 1, 9)!;
+    shot.police.officers.hurt(o2.slot, 10, 0, 1, 1, true);
+    shot.police.update(DT, foot(0, 0));
+    expect(shot.wanted.stars).toBe(3);
+    punch.traffic.dispose();
+    shot.traffic.dispose();
   }, 120000);
 
   it("police armée (J5-5) : à quatre étoiles et à pied, les gendarmes descendent, tirent et finissent par tuer un joueur immobile sans l'arrêter ; à trois étoiles, aucun tir", () => {
@@ -155,7 +248,7 @@ describe("police dans le jeu (J4-4)", () => {
     expect(Math.hypot(drops[0]!.x - o.x, drops[0]!.y - o.y)).toBeLessThan(1);
     police.takeDrops(drops);
     expect(drops).toHaveLength(1);
-    // Le suivant, à plus de 3 s : cinq étoiles.
+    // Le suivant : cinq étoiles.
     for (let k = 0; k < 4 * 60; k++) police.update(DT, foot(0, 0));
     const o2 = police.officers.spawn(5, 4, 0, 1, 11)!;
     police.officers.hurt(o2.slot, 500, 0, 1, 1);

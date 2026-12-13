@@ -50,7 +50,7 @@ import type { GameContext } from "./context";
 import { FrameMeter } from "./hud";
 import { SkidMarks } from "../render/skid-marks";
 import { Speedo } from "../ui/speedo";
-import { Wanted } from "../core/wanted";
+import { WITNESS, Wanted } from "../core/wanted";
 import { WantedHud } from "../ui/wanted-hud";
 import { VehicleNameHud } from "../ui/vehicle-name";
 import { bailOutDamage, canStepOut, DEATH_HOURS, dropDamage, fallDamage, Health, MAX_HEALTH, nearestHospital } from "../core/health";
@@ -71,7 +71,7 @@ import { streetNear } from "../ui/map-data";
 import { Melee } from "../core/melee";
 import { WeaponHud } from "../ui/weapon-hud";
 import { icon, vehicleIcon } from "../ui/icons";
-import { ARREST_HOURS, ARREST_SPAWN, PoliceController } from "./police";
+import { ARREST_HOURS, ARREST_SPAWN, PoliceController, SEEN } from "./police";
 import type { VehicleModel } from "../render/vehicle-model";
 import { gameSpawn } from "./start";
 import { NavDebug } from "../render/nav-debug";
@@ -493,6 +493,12 @@ export function startGame(ctx: GameContext): void {
   const wantedHud = new WantedHud(document.getElementById("wanted")!);
   // Vue et tirs des gendarmes en 3D (D216) : ils sont au sol (relief et ponts, sans les toits), le joueur peut être sur un toit.
   const police = new PoliceController(wanted, colliders, () => (nav as NavManager | null)?.graph.road ?? null, () => signals as Signals | null, needTraffic, (x, y) => terrain.heightAt(x, y), (x, y) => waterDepth(terrain, x, y));
+  // Les témoins (D341) : les passants du moment (la foule peut être refabriquée).
+  police.bystanders = {
+    witnesses: (x, y, z, sight, hear, out) => (peds as PedsController | null)?.witnesses(x, y, z, sight, hear, out) ?? 0,
+    idOf: (slot) => (peds as PedsController | null)?.idOf(slot) ?? -1,
+    present: (slot, id) => (peds as PedsController | null)?.present(slot, id) ?? false,
+  };
   police.minPursuers = chaseParam;
   // Santé (J5-0, D80) : reprise de la sauvegarde ; `?hurt=N` impose N points de vie (0 : mort au départ, essais et captures).
   const health = new Health(params.has("hurt") ? Number(params.get("hurt")) || 0 : (saved?.health ?? undefined));
@@ -579,7 +585,7 @@ export function startGame(ctx: GameContext): void {
     road: () => (nav as NavManager | null)?.graph.road ?? null,
     pedNav: () => (nav as NavManager | null)?.graph ?? null,
     feat: (t) => showFeat(t),
-    crime: (k, x, y) => police.crime(k, x, y, true),
+    crime: (k, x, y) => police.crime(k, x, y, SEEN),
     street: (x: number, y: number): string | null => streetNear(ui.streets, x, y),
   }, 13, saved?.events ? new EventBook(saved.events) : null, params.get("event"));
   /** Le joueur tel que les événements le voient (réécrit à chaque appel). */
@@ -647,7 +653,6 @@ export function startGame(ctx: GameContext): void {
     wall: (x0, y0, x1, y1) => colliders.raycast(x0, y0, x1, y1, true),
   };
   let aimW = 0;
-  const pedWitnesses: number[] = [];
   /** Victimes touchées loin du tireur à ce tir (T4, D208). */
   const farHits: { x: number; y: number }[] = [];
   if (params.has("wanted")) wanted.set(Number(params.get("wanted")) || 0, spawn.x, spawn.y);
@@ -807,8 +812,8 @@ export function startGame(ctx: GameContext): void {
     const at = train.takeConductor();
     if (!at) return false;
     const lx = -Math.cos(at.heading), ly = Math.sin(at.heading);
-    (peds as PedsController | null)?.eject(at.x + lx * 1.4, at.y + ly * 1.4, 20240611, lx, ly, 1.4, v.state.x, v.state.y);
-    police.crime("carjack", v.state.x, v.state.y, true);
+    const driver = (peds as PedsController | null)?.eject(at.x + lx * 1.4, at.y + ly * 1.4, 20240611, lx, ly, 1.4, v.state.x, v.state.y) ?? -1;
+    police.crime("carjack", v.state.x, v.state.y, { ...SEEN, victim: driver });
     return true;
   };
   /** Vendeurs des camions-restaurants (D115), par identifiant de véhicule unique. */
@@ -829,8 +834,8 @@ export function startGame(ctx: GameContext): void {
     // Il sort par l'ouverture, du côté où elle est.
     const p = vendorWorld(v, { ...at, x: at.x + at.side * 1.6 });
     const ux = at.side * Math.cos(v.state.heading), uy = -at.side * Math.sin(v.state.heading);
-    (peds as PedsController | null)?.eject(p.x, p.y, vendorSeed(v.id), ux, uy, 1.4, v.state.x, v.state.y);
-    police.crime("carjack", v.state.x, v.state.y, true);
+    const seller = (peds as PedsController | null)?.eject(p.x, p.y, vendorSeed(v.id), ux, uy, 1.4, v.state.x, v.state.y) ?? -1;
+    police.crime("carjack", v.state.x, v.state.y, { ...SEEN, victim: seller });
     return true;
   };
   const CHIMNEY_SMOKE = new THREE.Color("#cfcac0");
@@ -985,11 +990,10 @@ export function startGame(ctx: GameContext): void {
       if (r > 0) hits++;
       if (r === 2) killed++;
     }
-    // Une explosion en public est une infraction, ses morts des meurtres ; un passant vivant à moins de 40 m appelle.
-    pedWitnesses.length = 0;
-    const seen = ((peds as PedsController | null)?.queryCircle(x, y, 40, pedWitnesses) ?? 0) > 0;
-    police.crime("explosion", x, y, seen);
-    if (hits > 0) police.crime(killed > 0 ? "murder" : "assault", x, y, seen);
+    // Une explosion en public est une infraction, ses morts des meurtres ; un passant qui la voit (40 m) ou l'entend (25 m) peut appeler (D341).
+    const heard = { sight: WITNESS.loud, hear: WITNESS.blast };
+    police.crime("explosion", x, y, heard, z);
+    if (hits > 0) police.crime(killed > 0 ? "murder" : "assault", x, y, heard, z, Math.max(1, killed));
     fleet.refresh();
   };
   const explode = (v: Vehicle): void => blastAt(v.state.x, v.state.y, v.state.z, v);
@@ -1135,8 +1139,8 @@ export function startGame(ctx: GameContext): void {
     // Personne au volant (une voiture accidentée dont les conducteurs sont descendus, phase 4) : c'est un vol de véhicule, vu par la police seulement.
     const lx = -Math.cos(got.heading), ly = Math.sin(got.heading), side = FAMILIES.car.dismount;
     if (got.driver >= 0) {
-      (peds as PedsController | null)?.eject(got.x + lx * side, got.y + ly * side, got.driver, lx, ly, 1.6, player.x, player.y);
-      police.crime("carjack", got.x, got.y, true);
+      const driver = (peds as PedsController | null)?.eject(got.x + lx * side, got.y + ly * side, got.driver, lx, ly, 1.6, player.x, player.y) ?? -1;
+      police.crime("carjack", got.x, got.y, { ...SEEN, victim: driver });
     } else police.crime("theft", got.x, got.y, false);
     mount(v);
   };
@@ -1973,14 +1977,15 @@ export function startGame(ctx: GameContext): void {
     // Combat (J5) : à pied seulement. Mêlée : le coup tourne le joueur vers sa cible et touche à la frappe (J5-1). Arme à feu : tir instantané, visée assistée (J5-3).
     const weapon = inventory.current;
     const pedsNow0 = peds as PedsController | null;
-    if (pedsNow0 && !pedsNow0.officerHurt) pedsNow0.officerHurt = (i, d, ux, uy, imp) => police.officers.hurt(i, d, ux, uy, imp);
-    // Violence (J5-4) : frapper est une agression, tuer un meurtre ; la police l'ajoute si elle voit, sinon un passant vivant à moins de 25 m téléphone.
+    // Un gendarme blessé : d'un coup (arme blanche, mains nues) ou par balle ou explosion (D341).
+    if (pedsNow0 && !pedsNow0.officerHurt) pedsNow0.officerHurt = (i, d, ux, uy, imp) => police.officers.hurt(i, d, ux, uy, imp, inventory.current.kind !== "melee");
+    // Violence (J5-4) : frapper est une agression, tuer un meurtre ; la police l'ajoute si elle voit, sinon un passant qui voit la scène (25 m, sans
+    // mur ; pas la victime, à terre) peut téléphoner (D341).
     const violence = (hits: number, killed: number): void => {
       // Arrêter un voleur en fuite n'est pas une agression (phase 4) ; le tuer reste un meurtre.
       hits -= pedsNow0?.takeLawfulHits() ?? 0;
       if (hits <= 0 && killed <= 0) return;
-      pedWitnesses.length = 0;
-      police.crime(killed > 0 ? "murder" : "assault", player.x, player.y, (pedsNow0?.queryCircle(player.x, player.y, 25, pedWitnesses) ?? 0) > 0, player.z);
+      police.crime(killed > 0 ? "murder" : "assault", player.x, player.y, SEEN, player.z, Math.max(1, killed));
     };
     let reticle: { x: number; y: number; z: number } | null = null;
     if (riding || health.dead || downFor > 0 || player.swim) {
@@ -2063,8 +2068,8 @@ export function startGame(ctx: GameContext): void {
           if (sh.kind > 0) fx.sparks(sh.x1, sh.y1, sh.z1, sh.kind === 2, Math.random);
         }
         pedsNow0?.alarm(player.x, player.y, ALARM_SHOT, ALARM_SHOT_FLEE);
-        pedWitnesses.length = 0;
-        police.crime("gunfire", player.x, player.y, (pedsNow0?.queryCircle(player.x, player.y, ALARM_SHOT, pedWitnesses) ?? 0) > 0, player.z);
+        // Un coup de feu se voit de loin (40 m sans mur) et s'entend de près (15 m), D341.
+        police.crime("gunfire", player.x, player.y, { sight: WITNESS.loud, hear: WITNESS.hear }, player.z);
         violence(res.hits, res.killed);
         // Victime touchée de loin (T4, D208) : les passants autour d'elle s'enfuient, et s'il en reste un debout, il appelle (le crime est signalé
         // là où elle est tombée : la police fouille autour de la victime, pas du tireur, qu'aucun d'eux n'a vu).
@@ -2072,8 +2077,7 @@ export function startGame(ctx: GameContext): void {
           for (let k = farImpacts(res, player.x, player.y, FAR_VICTIM, farHits) - 1; k >= 0; k--) {
             const v = farHits[k]!;
             pedsNow0?.alarm(v.x, v.y, FAR_VICTIM, ALARM_SHOT_FLEE);
-            pedWitnesses.length = 0;
-            police.crime(res.killed > 0 ? "murder" : "assault", v.x, v.y, (pedsNow0?.queryCircle(v.x, v.y, FAR_VICTIM, pedWitnesses) ?? 0) > 0);
+            police.crime(res.killed > 0 ? "murder" : "assault", v.x, v.y, SEEN);
           }
         }
       }
@@ -2345,10 +2349,6 @@ export function startGame(ctx: GameContext): void {
         x: player.x, y: player.y, z: player.z, swimming: !riding && player.swim, vx: s ? s.vx : player.vx, vy: s ? s.vy : player.vy, heading: s ? s.heading : player.heading, speed: Math.abs(speedOf()), driving: !!riding,
         vehicle: riding ? { state: riding.state, spec: riding.spec } : null,
         pedHits: riding && imp ? Math.max(0, imp.hits - lawfulRuns()) : 0, pedHitSpeed: imp ? imp.speed : 0, pedKills: riding && imp ? imp.kills : 0,
-        witnesses: (x, y, r) => {
-          pedWitnesses.length = 0;
-          return (peds as PedsController | null)?.queryCircle(x, y, r, pedWitnesses) ?? 0;
-        },
       });
     }
     // Événements aléatoires (phase 4) : le directeur, les scènes en cours, les bulles ; un palier des défis « Faits divers » paie sa prime.

@@ -75,6 +75,21 @@ export class PedsController implements Arena, EventDogs {
     return this.sim?.queryCircle(x, y, r, out) ?? 0;
   }
 
+  /** Témoins d'une infraction (D341) : voir `PedSim.witnesses`. */
+  witnesses(x: number, y: number, z: number | undefined, sight: number, hear: number, out: number[]): number {
+    return this.sim?.witnesses(x, y, z, sight, hear, out) ?? 0;
+  }
+
+  /** Identité du passant d'un emplacement (−1 sans foule). */
+  idOf(slot: number): number {
+    return this.sim ? this.sim.idOf(slot) : -1;
+  }
+
+  /** Le témoin `id` est-il encore là, vivant, à l'emplacement `slot` ? Faux sans foule (elle a été refabriquée : il a disparu). */
+  present(slot: number, id: number): boolean {
+    return this.sim?.present(slot, id) ?? false;
+  }
+
   /** Passants à moins de `r` de (x, y) pour la circulation : voir `PedSim.forEachNear` ; un chien échappé (phase 4) y est aussi, sur la chaussée. */
   forEachNear(x: number, y: number, r: number, visit: (x: number, y: number, vx: number, vy: number, engaged: boolean) => void): void {
     this.sim?.forEachNear(x, y, r, visit);

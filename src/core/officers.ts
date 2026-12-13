@@ -150,6 +150,8 @@ export class Officers {
   arrested = false;
   /** Gendarmes heurtés depuis le dernier `takeHits` (infraction « policier bousculé »). */
   private hits = 0;
+  /** Gendarmes blessés par le joueur depuis le dernier `takeWounds` : 1 frappé, 2 blessé par balle ou par explosion (D341). */
+  private wounds = 0;
   /** Tirs partis à ce pas (le rendu les lit puis les efface avec `clearShots`), points de vie retirés au joueur depuis le dernier `takeDamage`, gendarmes tués (position) depuis `takeDeaths`. */
   readonly shots: OfficerShot[] = [];
   private damage = 0;
@@ -298,11 +300,13 @@ export class Officers {
 
   /**
    * Le joueur frappe ou tire sur le gendarme de l'emplacement `slot` : points de vie en moins, impulsion (m/s) dans la direction (ux, uy) (trébuche ou tombe).
-   * Renvoie 0 (rien : inconnu, mort), 1 (touché), 2 (tué). Un gendarme à terre prend le coup sans retomber.
+   * Renvoie 0 (rien : inconnu, mort), 1 (touché), 2 (tué). Un gendarme à terre prend le coup sans retomber. `armed` : par balle ou par
+   * explosion (sinon : un coup) ; compté pour `takeWounds` (D341).
    */
-  hurt(slot: number, damage: number, ux: number, uy: number, impulse: number): number {
+  hurt(slot: number, damage: number, ux: number, uy: number, impulse: number, armed = false): number {
     const o = this.list.find((q) => q.slot === slot);
     if (!o || o.mode === "dead" || o.mode === "stumble" || !(damage > 0)) return 0;
+    this.wounds |= armed ? 2 : 1;
     o.hp -= damage;
     if (o.hp <= 0) {
       this.die(o, ux, uy, Math.max(impulse, 3));
@@ -348,11 +352,19 @@ export class Officers {
     return h;
   }
 
+  /** Blessures infligées aux gendarmes depuis le dernier appel : 0 aucune, 1 un coup, 2 ou 3 au moins une par balle ou par explosion. */
+  takeWounds(): number {
+    const w = this.wounds;
+    this.wounds = 0;
+    return w;
+  }
+
   clear(): void {
     this.list.length = 0;
     this.progress = 0;
     this.arrested = false;
     this.hits = 0;
+    this.wounds = 0;
     this.shots.length = 0;
     this.damage = 0;
     this.deaths.length = 0;

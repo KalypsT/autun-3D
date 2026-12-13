@@ -448,3 +448,58 @@ describe("passants : coups, blessure, fuite (J5-1)", () => {
   });
 });
 
+
+describe("passants témoins (D341)", () => {
+  it("un témoin voit la scène sans mur entre eux ; à portée d'oreille il n'a pas besoin de la voir ; les gendarmes ne témoignent pas", () => {
+    const sim = new PedSim(graph(), terrain, colliders, { capacity: 160, seed: 11, reserved: 2 });
+    const obs = obsAt(0, -20);
+    sim.prefill(obs);
+    for (let i = 0; i < 60; i++) sim.step(STEP, obs);
+    sim.setExternal(sim.reservedStart, true, recipeFromSeed(3), 2, -20, 0, 0, 0, 0, STEP);
+    const out: number[] = [];
+    const p = { x: 0, y: 0 };
+    let hidden = 0;
+    // Des points de crime autour du centre : chaque témoin rendu est debout, à portée et voit la scène ; des passants à portée derrière un mur
+    // sont écartés.
+    for (let gx = -60; gx <= 60; gx += 20) for (let gy = -80; gy <= 40; gy += 20) {
+      out.length = 0;
+      const n = sim.witnesses(gx, gy, undefined, 25, 0, out);
+      expect(n).toBe(out.length);
+      const tz = terrain.heightAt(gx, gy) + 1.1;
+      for (const i of out) {
+        expect(i).toBeLessThan(sim.reservedStart);
+        expect(sim.modeOf(i)).toBeLessThan(PED_STATE.stumble);
+        sim.position(i, p);
+        expect(Math.hypot(p.x - gx, p.y - gy)).toBeLessThanOrEqual(25);
+        expect(colliders.sight(p.x, p.y, sim.state.y[i]! + 1.6, gx, gy, tz)).toBe(true);
+      }
+      const near: number[] = [];
+      sim.queryCircle(gx, gy, 25, near);
+      hidden += near.filter((i) => i < sim.reservedStart && sim.modeOf(i) < PED_STATE.stumble && !out.includes(i)).length;
+      // Tout le monde à portée d'oreille : les passants debout dans 25 m, sans condition de vue.
+      const heard: number[] = [];
+      sim.witnesses(gx, gy, undefined, 25, 25, heard);
+      expect(heard.length).toBe(near.filter((i) => i < sim.reservedStart && sim.modeOf(i) < PED_STATE.stumble).length);
+      expect(heard.includes(sim.reservedStart)).toBe(false);
+    }
+    expect(hidden).toBeGreaterThan(0);
+  });
+
+  it("la victime frappée (qui trébuche ou tombe) ne témoigne pas ; un témoin tué n'est plus présent", () => {
+    const { sim, slot, pos } = setup();
+    const out: number[] = [];
+    sim.witnesses(pos.x, pos.y + 1, undefined, 25, 5, out);
+    expect(out.includes(slot)).toBe(true);
+    const id = sim.idOf(slot);
+    expect(sim.present(slot, id)).toBe(true);
+    expect(sim.present(slot, id + 1)).toBe(false);
+    expect(sim.damage(slot, 10, 0, 1, 5)).toBe(1);
+    out.length = 0;
+    sim.witnesses(pos.x, pos.y + 1, undefined, 25, 5, out);
+    expect(out.includes(slot)).toBe(false);
+    // Achevé : plus présent, il n'appellera pas.
+    sim.damage(slot, PED_HP * 2, 0, 1, 5);
+    expect(sim.modeOf(slot) === PED_STATE.dead || !sim.state.alive![slot]).toBe(true);
+    expect(sim.present(slot, id)).toBe(false);
+  });
+});

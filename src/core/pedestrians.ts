@@ -78,6 +78,9 @@ export const ALARM_KILL_FLEE = 10;
 /** Un coup de feu effraie tout dans 40 m (J5-3). */
 export const ALARM_SHOT = 40;
 export const ALARM_SHOT_FLEE = 8;
+/** Hauteur des yeux d'un passant et du milieu du corps de qui il regarde, au-dessus des pieds (m) : vue des témoins (D341). */
+const WITNESS_EYE = 1.6;
+const WITNESS_BODY = 1.1;
 const DEFAULT_HULL: readonly (readonly [number, number])[] = [[0, 0.8]];
 
 /**
@@ -1881,6 +1884,37 @@ export class PedSim {
       }
     }
     return n;
+  }
+
+  /**
+   * Témoins d'une infraction en (x, y) (D341) : passants debout (ni trébuchants, ni à terre, ni morts : la victime qu'on vient de frapper ne
+   * compte pas ; pas les gendarmes, emplacements réservés) qui la voient à moins de `sight` m sans mur entre leurs yeux et le milieu du corps de
+   * l'auteur, ou l'entendent à moins de `hear` m même sans la voir. `z` : altitude des pieds de l'auteur (absente : le sol). Emplacements dans `out`
+   * (ajoutés, du plus proche au plus loin) ; renvoie leur nombre.
+   */
+  witnesses(x: number, y: number, z: number | undefined, sight: number, hear: number, out: number[]): number {
+    const st = this.state, alive = st.alive!;
+    const r = Math.max(sight, hear);
+    const from = out.length;
+    const tz = (z ?? this.terrain.heightAt(x, y)) + WITNESS_BODY;
+    for (let i = 0; i < this.free; i++) {
+      if (!alive[i] || this.mode[i]! >= PED_STATE.stumble) continue;
+      const px = this.x[i]!, py = this.y[i]!, d = Math.hypot(px - x, py - y);
+      if (d > r) continue;
+      if (d > hear && this.colliders && !this.colliders.sight(px, py, st.y[i]! + WITNESS_EYE, x, y, tz)) continue;
+      out.push(i);
+    }
+    // Du plus proche au plus loin : c'est le plus proche qui a le plus de chances d'appeler le premier.
+    if (out.length - from > 1) {
+      const part = out.splice(from).sort((a, b) => Math.hypot(this.x[a]! - x, this.y[a]! - y) - Math.hypot(this.x[b]! - x, this.y[b]! - y));
+      for (const i of part) out.push(i);
+    }
+    return out.length - from;
+  }
+
+  /** Le passant d'identité `id` est-il encore vivant à l'emplacement `slot` (un témoin qui n'a pas été tué ni n'a disparu) ? */
+  present(slot: number, id: number): boolean {
+    return slot >= 0 && slot < this.free && !!this.state.alive![slot] && this.id[slot] === id && this.mode[slot] !== PED_STATE.dead;
   }
 
   /**

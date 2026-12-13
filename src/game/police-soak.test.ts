@@ -79,7 +79,7 @@ function soak(seed: number, drive: number, total: number, stars = 3): { minutes:
     traffic.applyImpacts();
     police.update(DT, {
       x: car.x, y: car.y, vx: car.vx, vy: car.vy, heading: car.heading, speed: Math.abs(car.speed), driving: true, vehicle: { state: car, spec: CAR },
-      pedHits: peds.impact.hits, pedHitSpeed: peds.impact.speed, witnesses: () => 0,
+      pedHits: peds.impact.hits, pedHitSpeed: peds.impact.speed,
     });
     signals.clock.t += DT;
     damage += police.takeDamage();

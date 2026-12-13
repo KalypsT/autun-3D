@@ -6,7 +6,7 @@ import type { VehicleSpec, VehicleState } from "../core/vehicle";
 import { ALPINES, BODY_MID, EvadeWatch, POLICE_EYE, policeSees, PURSUERS, Search, type PoliceUnit } from "../core/police";
 import type { RoadGraph } from "../core/road-graph";
 import type { Signals } from "../core/signals";
-import { RAM_IMPACT, type Crime, type Wanted } from "../core/wanted";
+import { CRIMES, RAM_IMPACT, WITNESS, type Crime, type Wanted } from "../core/wanted";
 import type { Traffic } from "./traffic";
 
 /** Ce que la police doit savoir du joueur à chaque image. */
@@ -26,13 +26,38 @@ export interface PolicePlayer {
   pedHitSpeed: number;
   /** Passants tués par le véhicule du joueur à cette image (J5-4). */
   pedKills?: number;
-  /** Passants à moins de `r` de (x, y) (témoins possibles). */
-  witnesses(x: number, y: number, r: number): number;
   /** Altitude des pieds du joueur (sur un toit, D216) : la vue et les tirs des gendarmes en tiennent compte ; absente : murs infinis. */
   z?: number;
   /** À la nage (D241) : les gendarmes l'attendent au bord, sans tirer. */
   swimming?: boolean;
 }
+
+/**
+ * Les passants vus comme témoins (D341) : le jeu y branche la foule (`PedsController`). Sans eux, seuls la police et les témoins désignés
+ * (`WitnessScope.victim`) signalent.
+ */
+export interface Bystanders {
+  /** Passants qui voient (x, y) à moins de `sight` m (sans mur) ou l'entendent à moins de `hear` m : emplacements dans `out`, du plus proche au plus loin. */
+  witnesses(x: number, y: number, z: number | undefined, sight: number, hear: number, out: number[]): number;
+  /** Identité du passant d'un emplacement. */
+  idOf(slot: number): number;
+  /** Le passant `id` est-il encore là, vivant, à l'emplacement `slot` ? */
+  present(slot: number, id: number): boolean;
+}
+
+/**
+ * Qui peut signaler une infraction que la police n'a pas vue (D341) : les passants qui la voient à moins de `sight` m, ou l'entendent à moins
+ * de `hear` m ; `victim` : un témoin désigné qui la voit forcément (le conducteur qu'on sort de sa voiture : son emplacement de passant, ou −1
+ * s'il n'est pas simulé).
+ */
+export interface WitnessScope {
+  sight?: number;
+  hear?: number;
+  victim?: number;
+}
+
+/** Les témoins ordinaires : à vue, à `WITNESS.sight` m. */
+export const SEEN: WitnessScope = { sight: WITNESS.sight };
 
 /**
  * Reprise après une arrestation (D75, D105, D238) : à pied, à la sortie de la gendarmerie, sur le trottoir de l'avenue André Frenaud devant son
@@ -77,6 +102,10 @@ export class PoliceController {
   private readonly parked = new Set<number>();
   private readonly cars: { id: number; x: number; y: number; heading: number; speed: number; chasing: boolean }[] = [];
   private seq = 0;
+  /** Tirage des appels des témoins (reproductible). */
+  private callSeed = 0x2545f491;
+  private readonly found: number[] = [];
+  private bys: Bystanders | null = null;
   /** Tirs de la police à cette image (le jeu les dessine puis appelle `clearShots`), points de vie retirés au joueur depuis `takeDamage`, armes lâchées depuis `takeDrops`. */
   readonly shots: OfficerShot[] = [];
   private damage = 0;
@@ -99,6 +128,47 @@ export class PoliceController {
   ) {
     this.watch = new RoadWatch(road, signals);
     this.officers = new Officers(colliders, ground, water);
+  }
+
+  /** Les passants témoins (D341) ; le niveau de recherche vérifie par eux qu'un témoin est encore là quand il appelle. */
+  get bystanders(): Bystanders | null {
+    return this.bys;
+  }
+
+  set bystanders(b: Bystanders | null) {
+    this.bys = b;
+    this.wanted.present = b ? (slot, id) => b.present(slot, id) : null;
+  }
+
+  private random(): number {
+    this.callSeed = (Math.imul(this.callSeed, 1664525) + 1013904223) >>> 0;
+    return this.callSeed / 4294967296;
+  }
+
+  /**
+   * Un passant téléphone-t-il ? Le témoin désigné d'abord, puis les autres du plus proche au plus loin, chacun avec la probabilité propre à
+   * l'infraction (`CRIMES[kind].call`) ; le premier qui se décide appelle. Personne ne la voit, ou personne ne se décide : rien.
+   */
+  private civilianCall(kind: Crime, x: number, y: number, scope: WitnessScope, z: number | undefined, count: number): void {
+    const chance = CRIMES[kind].call;
+    if (!(chance > 0)) return;
+    const b = this.bys;
+    const v = scope.victim;
+    if (v !== undefined && (v < 0 || !b || b.present(v, b.idOf(v)))) {
+      if (this.random() < chance) {
+        this.wanted.report(kind, x, y, "civilian", count, v >= 0 && b ? { slot: v, id: b.idOf(v) } : undefined);
+        return;
+      }
+    }
+    if (!b) return;
+    const found = this.found;
+    found.length = 0;
+    b.witnesses(x, y, z, scope.sight ?? 0, scope.hear ?? 0, found);
+    for (const i of found) {
+      if (i === v || this.random() >= chance) continue;
+      this.wanted.report(kind, x, y, "civilian", count, { slot: i, id: b.idOf(i) });
+      return;
+    }
   }
 
   /** Ligne de vue d'un gendarme en (x, y) vers le joueur `p` : en 3D quand on connaît les altitudes (D216), sinon murs infinis. */
@@ -180,7 +250,12 @@ export class PoliceController {
     this.damage += off.takeDamage();
     for (const sh of off.shots) if (this.shots.length < 48) this.shots.push(sh);
     off.clearShots();
-    if (off.takeDeaths(this.drops) > 0) w.report("kill_cop", p.x, p.y, "police");
+    const killed = off.takeDeaths(this.drops);
+    if (killed > 0) w.report("kill_cop", p.x, p.y, "police", killed);
+    // Un gendarme blessé le voit : par balle ou par explosion, c'est tirer sur la police ; d'un coup, l'agresser (D341).
+    const wounds = off.takeWounds();
+    if (wounds & 2) w.report("shoot_cop", p.x, p.y, "police");
+    else if (wounds & 1) w.report("assault_cop", p.x, p.y, "police");
     if (w.stars >= 5) this.carFire(dt, p);
     for (const id of this.parked) {
       if (off.countOf(id) > 0) continue;
@@ -241,12 +316,12 @@ export class PoliceController {
   }
 
   /**
-   * Une infraction ponctuelle en (x, y) : comptée tout de suite si la police la voit, sinon signalée par un passant si `civilians` (et si l'infraction s'y prête).
-   * `z` : altitude des pieds de l'auteur (sur un toit, D216) ; absente : au sol.
+   * Une infraction ponctuelle en (x, y) : comptée tout de suite si la police la voit, sinon peut-être signalée par un témoin (voir `WitnessScope` ;
+   * `false` : la police seule). `z` : altitude des pieds de l'auteur (sur un toit, D216) ; absente : au sol. `count` : victimes (meurtres).
    */
-  crime(kind: Crime, x: number, y: number, civilians: boolean, z?: number): void {
-    if (this.sees(x, y, z)) this.wanted.report(kind, x, y, "police");
-    else if (civilians) this.wanted.report(kind, x, y, "civilian");
+  crime(kind: Crime, x: number, y: number, scope: WitnessScope | false, z?: number, count = 1): void {
+    if (this.sees(x, y, z)) this.wanted.report(kind, x, y, "police", count);
+    else if (scope) this.civilianCall(kind, x, y, scope, z, count);
   }
 
   update(dt: number, p: PolicePlayer): void {
@@ -268,15 +343,15 @@ export class PoliceController {
       if (this.seen && red) w.report("red_light", p.x, p.y, "police");
       if (this.seen && this.watch.speeding) w.report("speeding", p.x, p.y, "police");
     }
-    // Passant renversé : la police s'il la voit, sinon un autre passant à moins de 40 m appelle.
+    // Passant renversé : la police s'il la voit, sinon peut-être un autre passant qui a vu (la victime, à terre, ne compte pas).
     if (p.pedHits > 0 && p.pedHitSpeed >= KNOCK_SPEED) {
       if (this.seen) w.report("hit_ped", p.x, p.y, "police");
-      else if (p.witnesses(p.x, p.y, 40) >= 2) w.report("hit_ped", p.x, p.y, "civilian");
+      else this.civilianCall("hit_ped", p.x, p.y, SEEN, p.z, 1);
     }
     // Passant tué par le véhicule : un meurtre (en plus de l'infraction de l'avoir renversé).
     if (p.pedKills) {
-      if (this.seen) w.report("murder", p.x, p.y, "police");
-      else if (p.witnesses(p.x, p.y, 40) >= 1) w.report("murder", p.x, p.y, "civilian");
+      if (this.seen) w.report("murder", p.x, p.y, "police", p.pedKills);
+      else this.civilianCall("murder", p.x, p.y, SEEN, p.z, p.pedKills);
     }
     if (traffic && traffic.takeRam() > RAM_IMPACT) w.report("ram_police", p.x, p.y, "police");
     if (this.evade.update(dt, w.stars, this.seen, p.x, p.y, p.speed, this.units)) w.report("evade", p.x, p.y, "police");

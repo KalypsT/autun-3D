@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CALL_DELAY, ESCAPE_TIME, INSIDE_RATE, MAX_STARS, REPEAT_WINDOW, SEARCH_RADIUS, Wanted } from "./wanted";
+import { CALL_DELAY, COP_KILLS_5, CRIMES, ESCAPE_TIME, INSIDE_RATE, MAX_STARS, SEARCH_RADIUS, SPREE, Wanted, type Crime } from "./wanted";
 
 /** Fait tourner le niveau `seconds` secondes au pas de 1/60 s, joueur en (x, y). */
 function run(w: Wanted, seconds: number, x: number, y: number, seen: boolean): void {
@@ -18,11 +18,10 @@ describe("niveau de recherche", () => {
     expect(w.takeRise()).toBe(0);
   });
 
-  it("un passant téléphone : l'infraction compte après le délai, une seule fois", () => {
+  it("un passant téléphone : l'infraction compte après le délai, et deux appels pour la même ne font pas plus", () => {
     const w = new Wanted();
     w.report("carjack", 0, 0, "civilian");
     w.report("carjack", 1, 0, "civilian");
-    expect(w.pendingCalls).toBe(1);
     run(w, CALL_DELAY - 0.5, 0, 0, false);
     expect(w.stars).toBe(0);
     run(w, 1, 0, 0, false);
@@ -38,66 +37,120 @@ describe("niveau de recherche", () => {
     expect(w.stars).toBe(0);
   });
 
-  it("vitesse et feu rouge ne font qu'une étoile, même répétés", () => {
+  it("D341 : un témoin tué ou disparu avant la fin du délai n'appelle pas", () => {
     const w = new Wanted();
-    w.report("speeding", 0, 0, "police");
-    w.report("red_light", 0, 0, "police");
-    run(w, REPEAT_WINDOW + 1, 0, 0, true);
-    w.report("speeding", 0, 0, "police");
+    const alive = new Set([7]);
+    w.present = (slot, id) => alive.has(slot) && id === slot * 10;
+    w.report("assault", 0, 0, "civilian", 1, { slot: 7, id: 70 });
+    alive.delete(7);
+    run(w, CALL_DELAY + 1, 0, 0, false);
+    expect(w.stars).toBe(0);
+    expect(w.dropped).toBe(1);
+    // Un autre emplacement encore occupé, mais par quelqu'un d'autre (identité différente) : perdu aussi.
+    alive.add(3);
+    w.report("assault", 0, 0, "civilian", 1, { slot: 3, id: 99 });
+    run(w, CALL_DELAY + 1, 0, 0, false);
+    expect(w.stars).toBe(0);
+    // Le bon témoin, toujours là : l'appel arrive.
+    w.report("assault", 0, 0, "civilian", 1, { slot: 3, id: 30 });
+    run(w, CALL_DELAY + 1, 0, 0, false);
     expect(w.stars).toBe(1);
   });
 
-  it("renverser des passants ajoute une étoile, pas trois d'un coup", () => {
+  it("D341 : répéter des délits ne fait pas monter : passants renversés, voitures de police percutées, gendarmes bousculés restent une étoile", () => {
     const w = new Wanted();
-    w.report("hit_ped", 0, 0, "police");
-    w.report("hit_ped", 0, 0, "police");
-    w.report("hit_ped", 0, 0, "police");
-    expect(w.stars).toBe(1);
-    run(w, REPEAT_WINDOW + 0.1, 0, 0, true);
-    w.report("hit_ped", 0, 0, "police");
-    expect(w.stars).toBe(2);
-    run(w, REPEAT_WINDOW + 0.1, 0, 0, true);
-    w.report("ram_police", 0, 0, "police");
-    w.report("hit_cop", 0, 0, "police");
-    // La conduite, la bousculade et le choc contre la police s'arrêtent à trois étoiles : les deux dernières viennent de la violence.
-    expect(w.stars).toBe(3);
-    run(w, REPEAT_WINDOW + 0.1, 0, 0, true);
-    w.report("hit_ped", 0, 0, "police");
-    expect(w.stars).toBe(3);
-  });
-
-  it("violence (J5-4) : une agression fait une étoile sans monter ; un meurtre fait deux étoiles puis une de plus à chaque nouveau, jusqu'à cinq", () => {
-    const w = new Wanted();
-    w.report("assault", 0, 0, "police");
-    expect(w.stars).toBe(1);
-    w.report("assault", 0, 0, "police");
-    expect(w.stars).toBe(1);
-    run(w, REPEAT_WINDOW + 0.1, 0, 0, true);
-    w.report("murder", 0, 0, "police");
-    expect(w.stars).toBe(2);
-    run(w, REPEAT_WINDOW + 0.1, 0, 0, true);
-    w.report("murder", 0, 0, "police");
-    w.report("murder", 0, 0, "police");
-    expect(w.stars).toBe(3);
-    for (let k = 0; k < 4; k++) {
-      run(w, REPEAT_WINDOW + 0.1, 0, 0, true);
-      w.report("murder", 0, 0, "police");
+    const minor: Crime[] = ["hit_ped", "ram_police", "hit_cop", "speeding", "red_light", "assault", "carjack", "theft", "robbery"];
+    for (let k = 0; k < 10; k++) {
+      for (const c of minor) w.report(c, 0, 0, "police");
+      run(w, 5, 0, 0, true);
     }
+    expect(w.stars).toBe(1);
+  });
+
+  it("D341 : chaque infraction a sa gravité ; le niveau est la plus grave atteinte, sans jamais baisser", () => {
+    const expected: Record<Crime, number> = {
+      carjack: 1, theft: 1, hit_ped: 1, hit_cop: 1, ram_police: 1, speeding: 1, red_light: 1, assault: 1, robbery: 1,
+      evade: 2, gunfire: 2, explosion: 2, assault_cop: 2, murder: 2,
+      shoot_cop: 3,
+      kill_cop: 4,
+    };
+    for (const [c, level] of Object.entries(expected) as [Crime, number][]) {
+      expect(CRIMES[c].level).toBe(level);
+      const w = new Wanted();
+      w.report(c, 0, 0, "police");
+      expect(w.stars).toBe(level);
+      // Un délit après un crime ne fait pas baisser.
+      w.report("speeding", 0, 0, "police");
+      expect(w.stars).toBe(level);
+    }
+    // Gravité croissante : une, deux, trois, quatre.
+    const w = new Wanted();
+    w.report("hit_ped", 0, 0, "police");
+    expect(w.stars).toBe(1);
+    w.report("gunfire", 0, 0, "police");
+    expect(w.stars).toBe(2);
+    w.report("shoot_cop", 0, 0, "police");
+    expect(w.stars).toBe(3);
+    w.report("kill_cop", 0, 0, "police");
+    expect(w.stars).toBe(4);
+  });
+
+  it("D341 : la tuerie monte : un meurtre deux étoiles, trois meurtres en deux minutes trois, six cinq ; espacés, non", () => {
+    const w = new Wanted();
+    w.report("murder", 0, 0, "police");
+    expect(w.stars).toBe(2);
+    run(w, 10, 0, 0, true);
+    w.report("murder", 0, 0, "police");
+    expect(w.stars).toBe(2);
+    run(w, 10, 0, 0, true);
+    w.report("murder", 0, 0, "police");
+    expect(w.spree).toBe(SPREE.three);
+    expect(w.stars).toBe(3);
+    // Une explosion qui tue trois personnes d'un coup : six meurtres, cinq étoiles.
+    run(w, 10, 0, 0, true);
+    w.report("murder", 0, 0, "police", 3);
+    expect(w.spree).toBe(SPREE.five);
     expect(w.stars).toBe(MAX_STARS);
-    expect(MAX_STARS).toBe(5);
-    // Un coup de feu en public fait au moins deux étoiles ; un gendarme tué, quatre.
-    const g = new Wanted();
-    g.report("gunfire", 0, 0, "police");
-    expect(g.stars).toBe(2);
+    // Espacés de plus de deux minutes, les meurtres ne s'additionnent pas.
+    const s = new Wanted();
+    for (let k = 0; k < 5; k++) {
+      s.report("murder", 0, 0, "police");
+      run(s, SPREE.window + 1, 0, 0, true);
+    }
+    expect(s.stars).toBe(2);
+    // La piste perdue (plus d'étoile), la tuerie est oubliée.
+    const f = new Wanted();
+    f.report("murder", 0, 0, "police");
+    f.report("murder", 0, 0, "police");
+    run(f, 200, 1000, 1000, false);
+    expect(f.stars).toBe(0);
+    f.report("murder", 0, 0, "police");
+    expect(f.stars).toBe(2);
+  });
+
+  it("D341 : deux signalements du même meurtre (témoin du tireur, témoin de la victime) ne comptent qu'une fois", () => {
+    const w = new Wanted();
+    w.report("murder", 0, 0, "civilian", 1);
+    w.report("murder", 30, 0, "civilian", 1);
+    w.report("murder", 60, 0, "civilian", 1);
+    run(w, CALL_DELAY + 0.5, 0, 0, false);
+    expect(w.spree).toBe(1);
+    expect(w.stars).toBe(2);
+  });
+
+  it("un gendarme tué fait quatre étoiles, le second (même tout de suite) cinq", () => {
     const k = new Wanted();
     k.report("kill_cop", 0, 0, "police");
     expect(k.stars).toBe(4);
-    run(k, REPEAT_WINDOW + 0.1, 0, 0, true);
     k.report("kill_cop", 0, 0, "police");
+    expect(COP_KILLS_5).toBe(2);
     expect(k.stars).toBe(5);
+    const two = new Wanted();
+    two.report("kill_cop", 0, 0, "police", 2);
+    expect(two.stars).toBe(5);
   });
 
-  it("une infraction plafonnée ne fait jamais baisser le niveau", () => {
+  it("une infraction moins grave ne fait jamais baisser le niveau", () => {
     const w = new Wanted();
     w.set(5, 0, 0);
     w.report("hit_ped", 1, 1, "police");
@@ -105,7 +158,7 @@ describe("niveau de recherche", () => {
     expect(w.stars).toBe(5);
   });
 
-  it("un témoin qui téléphone signale une agression ou un meurtre après le délai, la police seule voit une voiture percutée", () => {
+  it("un témoin qui téléphone signale un meurtre après le délai, la police seule voit une voiture percutée", () => {
     const w = new Wanted();
     w.report("murder", 3, 4, "civilian");
     run(w, CALL_DELAY - 0.5, 0, 0, false);
