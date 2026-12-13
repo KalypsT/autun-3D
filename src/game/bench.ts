@@ -688,7 +688,7 @@ export function startBench(ctx: GameContext): void {
         const yaw = Math.atan2(pos.look[0] - pos.cam[0], pos.look[1] - pos.cam[2]);
         police.update(dt, {
           x: pos.x, y: pos.y, vx: pos.vx, vy: pos.vy, heading: yaw, speed: Math.hypot(pos.vx, pos.vy), driving: !!phase?.drive, vehicle: null,
-          pedHits: 0, pedHitSpeed: 0, witnesses: () => 0,
+          pedHits: 0, pedHitSpeed: 0,
         });
         traffic.setChaseTarget({ x: pos.x, y: pos.y, vx: pos.vx, vy: pos.vy });
         if (police.takeArrest()) police.reset();

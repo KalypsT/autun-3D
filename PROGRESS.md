@@ -2461,3 +2461,9 @@ Cadrage (D91) après ta balade : bâtiments non reconnaissables, ponts et riviè
 - Le compteur de vitesse ne recouvre plus le bas de la minimap, et le trait a un liseré sombre pour mieux se détacher des toits.
 - À faire de ton côté : essayer en voiture et à moto sur le téléphone, dire si la place du compteur et la lisibilité du trait te vont.
 ![En voiture, repère près du Champ de Mars ; en voiture et à pied, repère au nord-ouest](docs/captures/d340-guidage-vehicule.jpg)
+
+**Police : moins vite alertée, étoiles selon la gravité (13 décembre 2026)** (D341)
+- **Un crime sans témoin n'est plus signalé.** Un passant ne témoigne que s'il voit la scène, sans mur entre lui et toi, à moins de 25 m. Un coup de feu ou une explosion s'entendent aussi de près. La victime qu'on vient de frapper ou de renverser ne compte pas comme témoin, sauf le conducteur à qui on prend sa voiture.
+- **Tout le monde n'appelle pas** : environ un témoin sur trois pour un passant renversé, plus de la moitié pour une agression, toujours pour un meurtre ou une arme. **Un témoin tué avant la fin de son appel (6 s) n'appelle plus.**
+- **Les étoiles suivent la gravité, plus le cumul** : renverser dix passants ou percuter dix fois la police reste une étoile. ★ délits (vol, passant renversé, agression, vitesse ou feu rouge devant la police) ; ★★ refus d'obtempérer, coup de feu, explosion, gendarme frappé, meurtre ; ★★★ tirer sur un gendarme, ou trois meurtres en deux minutes ; ★★★★ gendarme tué ; ★★★★★ second gendarme tué, ou six meurtres en deux minutes.
+- À faire de ton côté : jouer un moment (agressions dans une ruelle vide, puis devant du monde ; une course qui renverse des passants ; une fusillade) et dire si la police te semble maintenant trop, ou pas assez, présente. Les rayons et les probabilités se règlent facilement.

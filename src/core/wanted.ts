@@ -1,20 +1,25 @@
 /**
- * Niveau de recherche (J4, D70) : logique pure. Les infractions arrivent par `report` ; le niveau (0 à `MAX_STARS` étoiles) monte selon
- * l'infraction et selon qui l'a vue, et redescend quand la police perd la piste.
+ * Niveau de recherche (J4, D70) : logique pure. Les infractions arrivent par `report` ; le niveau (0 à `MAX_STARS` étoiles) monte selon la
+ * gravité de l'infraction et selon qui l'a vue, et redescend quand la police perd la piste.
+ *
+ * Gravité (D341) : chaque infraction a un niveau, et le niveau de recherche est le plus grave atteint. Recommencer la même infraction ne fait pas
+ * monter : dix passants renversés restent une étoile. Seuls deux crimes montent en se répétant, parce qu'ils deviennent plus graves : la tuerie
+ * (plusieurs meurtres en peu de temps) et le second gendarme tué.
  *
  * Analogie : un chien de piste. Tant qu'un policier te voit, il a l'odeur fraîche (« dernière position connue ») ; dès qu'il te perd, il fouille un
  * cercle autour de cet endroit (la zone de recherche). Hors du cercle et hors de vue, la piste refroidit vite ; dans le cercle, quatre fois moins vite.
  * Au bout du délai propre au niveau, il lâche une étoile, et la fouille recommence autour du même point pour le niveau d'en dessous.
  *
- * Témoins : un policier qui voit l'infraction la compte tout de suite ; un passant (ou le conducteur dont on prend la voiture) téléphone :
- * l'infraction compte après un délai, et seulement si elle est de celles que les passants signalent.
+ * Témoins : un policier qui voit l'infraction la compte tout de suite ; un passant qui l'a vue (ou le conducteur dont on prend la voiture) peut
+ * téléphoner : l'infraction compte après un délai, seulement si elle est de celles que les passants signalent, et seulement si celui qui appelle
+ * est encore là au bout du délai (un témoin tué entre-temps n'appelle pas).
  */
 
-/** Cinq étoiles depuis J5 (D80) : les quatrième et cinquième viennent de la violence (meurtres, gendarme tué) et arment la police (J5-5). */
+/** Cinq étoiles depuis J5 (D80) : les quatrième et cinquième viennent des gendarmes tués et des tueries. */
 export const MAX_STARS = 5;
 
 export type Crime =
-  /** Prendre une voiture avec son conducteur (le conducteur témoigne toujours). */
+  /** Prendre une voiture avec son conducteur (le conducteur témoigne). */
   | "carjack"
   /** Prendre un véhicule garé. */
   | "theft"
@@ -32,6 +37,10 @@ export type Crime =
   | "evade"
   /** Frapper un passant (J5-1). */
   | "assault"
+  /** Frapper un gendarme (D341). */
+  | "assault_cop"
+  /** Blesser un gendarme par balle ou par explosion (D341). */
+  | "shoot_cop"
   /** Tuer un passant (J5-2) : à la main, à l'arme ou en le renversant. */
   | "murder"
   /** Tirer en public avec une arme à feu (J5-3). */
@@ -46,41 +55,53 @@ export type Crime =
 export type Witness = "police" | "civilian";
 
 interface CrimeRule {
-  /** Niveau minimal après l'infraction. */
-  min: number;
-  /** Étoiles ajoutées au niveau courant (si le résultat dépasse `min`). */
-  add: number;
-  /** Les passants la signalent (sinon, seule la police compte). */
-  civilians: boolean;
-  /** Niveau que cette infraction ne peut pas dépasser à elle seule (défaut : `MAX_STARS`) ; elle ne fait jamais baisser le niveau. */
-  cap?: number;
+  /** Gravité : le niveau de recherche que l'infraction justifie (il ne fait jamais baisser le niveau). */
+  level: number;
+  /** Probabilité qu'un passant qui l'a vue téléphone (0 : seule la police compte). */
+  call: number;
 }
 
 export const CRIMES: Record<Crime, CrimeRule> = {
-  carjack: { min: 1, add: 0, civilians: true },
-  theft: { min: 1, add: 0, civilians: false },
-  hit_ped: { min: 1, add: 1, civilians: true, cap: 3 },
-  hit_cop: { min: 1, add: 1, civilians: true, cap: 3 },
-  ram_police: { min: 1, add: 1, civilians: false, cap: 3 },
-  speeding: { min: 1, add: 0, civilians: false },
-  red_light: { min: 1, add: 0, civilians: false },
-  evade: { min: 2, add: 0, civilians: false },
-  // Violence (J5-4, D80) : une agression fait une étoile, un meurtre deux puis une de plus à chaque nouveau (une fois par 3 s), un coup de feu en public
-  // deux, un gendarme tué quatre puis cinq.
-  assault: { min: 1, add: 0, civilians: true },
-  murder: { min: 2, add: 1, civilians: true },
-  gunfire: { min: 2, add: 0, civilians: true },
-  kill_cop: { min: 4, add: 1, civilians: true },
-  // Une explosion en public vaut un coup de feu ; les morts qu'elle fait sont des meurtres (D111).
-  explosion: { min: 2, add: 0, civilians: true },
-  // Phase 4 : un vol (garder le sac repris au voleur) vaut une étoile, signalée par un passant qui l'a vu.
-  robbery: { min: 1, add: 0, civilians: true },
+  // ★ Délits : une étoile, même répétés.
+  carjack: { level: 1, call: 1 },
+  theft: { level: 1, call: 0 },
+  hit_ped: { level: 1, call: 0.35 },
+  hit_cop: { level: 1, call: 0.5 },
+  ram_police: { level: 1, call: 0 },
+  speeding: { level: 1, call: 0 },
+  red_light: { level: 1, call: 0 },
+  assault: { level: 1, call: 0.6 },
+  robbery: { level: 1, call: 0.8 },
+  // ★★ Délits graves : refus d'obtempérer, arme, explosion, gendarme frappé, meurtre (le premier ; voir `SPREE`).
+  evade: { level: 2, call: 0 },
+  gunfire: { level: 2, call: 1 },
+  explosion: { level: 2, call: 1 },
+  assault_cop: { level: 2, call: 1 },
+  murder: { level: 2, call: 1 },
+  // ★★★ Tirer sur la police.
+  shoot_cop: { level: 3, call: 1 },
+  // ★★★★ Gendarme tué ; le second, cinq étoiles (voir `COP_KILLS_5`).
+  kill_cop: { level: 4, call: 1 },
 };
+
+/**
+ * Tuerie (D341) : les meurtres signalés dans les `window` dernières secondes s'additionnent ; à `three` meurtres, trois étoiles ; à `five`, cinq.
+ * Remis à zéro quand le niveau retombe à zéro.
+ */
+export const SPREE = { window: 120, three: 3, five: 6 } as const;
+/** Gendarmes tués (depuis que le joueur est recherché) qui font cinq étoiles. */
+export const COP_KILLS_5 = 2;
+
+/**
+ * Portée des témoins (m, D341) : un passant voit une infraction à moins de `sight` m s'il n'y a pas de mur entre eux ; une infraction bruyante
+ * (coup de feu, explosion) s'entend aussi sans la voir à moins de `hear` m (`blast` pour une explosion), et se voit de plus loin (`loud`).
+ */
+export const WITNESS = { sight: 25, loud: 40, hear: 15, blast: 25 } as const;
 
 /** Délai d'un signalement par téléphone (s). */
 export const CALL_DELAY = 6;
-/** Une même infraction qui ajoute des étoiles ne compte qu'une fois dans cet intervalle (s) : un carambolage de passants n'est pas trois étoiles d'un coup. */
-export const REPEAT_WINDOW = 3;
+/** Appels en attente au plus (les plus anciens arrivent d'abord ; au-delà, les nouveaux sont ignorés). */
+const MAX_CALLS = 32;
 /** Impact minimal (m/s) contre une voiture de police pour compter comme une infraction. */
 export const RAM_IMPACT = 1.5;
 /** Rayon de la zone de recherche (m) par niveau (indice = étoiles). */
@@ -103,11 +124,24 @@ export interface WantedView {
   radius: number;
 }
 
+/** Celui qui téléphone : emplacement du passant et son identité (pour vérifier qu'il est encore là au bout du délai). */
+export interface Caller {
+  slot: number;
+  id: number;
+}
+
 interface PendingCall {
   crime: Crime;
   x: number;
   y: number;
+  /** Heure de l'appel (arrivée) et heure de l'infraction (deux signalements d'une même infraction ont la même). */
   t: number;
+  at: number;
+  /** Victimes (meurtres : pour la tuerie). */
+  count: number;
+  /** Emplacement et identité du témoin qui appelle (−1 : témoin non simulé, il appelle toujours). */
+  slot: number;
+  id: number;
 }
 
 export class Wanted implements WantedView {
@@ -119,24 +153,34 @@ export class Wanted implements WantedView {
   radius = 0;
   /** Nombre de changements de niveau (l'interface s'en sert pour faire clignoter une montée). */
   changes = 0;
+  /**
+   * Le témoin de l'emplacement `slot` (identité `id`) est-il encore là, vivant ? Branché par la police sur les passants ; null : toujours.
+   * Un appel dont le témoin est mort ou parti avant la fin du délai est perdu.
+   */
+  present: ((slot: number, id: number) => boolean) | null = null;
+  /** Appels perdus parce que le témoin n'était plus là (diagnostic et tests). */
+  dropped = 0;
   /** Dernier niveau atteint par une montée (pour l'annonce) ; remis à 0 par `takeRise`. */
   private rise = 0;
   private cool = 0;
   private time = 0;
   private readonly calls: PendingCall[] = [];
-  private readonly lastAdd = new Map<Crime, number>();
+  /** Meurtres signalés (heure de l'infraction, victimes), pour la tuerie. */
+  private readonly murders: { at: number; count: number }[] = [];
+  /** Gendarmes tués depuis que le joueur est recherché. */
+  private copKills = 0;
 
-  /** Infraction commise en (x, y), vue par la police ou par un passant (qui téléphone). Une infraction que personne ne voit n'est pas signalée. */
-  report(crime: Crime, x: number, y: number, witness: Witness): void {
-    const rule = CRIMES[crime];
+  /**
+   * Infraction commise en (x, y), vue par la police ou par un passant (qui téléphone). Une infraction que personne ne voit n'est pas signalée.
+   * `count` : victimes (meurtre, gendarme tué). `caller` : le passant qui appelle (absent : un témoin qui appelle quoi qu'il arrive).
+   */
+  report(crime: Crime, x: number, y: number, witness: Witness, count = 1, caller?: Caller): void {
     if (witness === "civilian") {
-      if (!rule.civilians) return;
-      // Plusieurs appels pour la même infraction en cours : un seul compte.
-      for (const c of this.calls) if (c.crime === crime) return;
-      this.calls.push({ crime, x, y, t: this.time + CALL_DELAY });
+      if (!(CRIMES[crime].call > 0) || this.calls.length >= MAX_CALLS) return;
+      this.calls.push({ crime, x, y, t: this.time + CALL_DELAY, at: this.time, count, slot: caller?.slot ?? -1, id: caller?.id ?? 0 });
       return;
     }
-    this.apply(crime, x, y);
+    this.apply(crime, x, y, count, this.time);
   }
 
   /** Appels en attente (pour le diagnostic et les tests). */
@@ -155,13 +199,13 @@ export class Wanted implements WantedView {
     this.radius = SEARCH_RADIUS[s] ?? 0;
     this.cool = 0;
     this.escape = 0;
+    if (s === 0) this.forget();
   }
 
   /** Arrestation ou nouvelle partie : plus d'étoile, plus d'appel en attente. */
   clear(): void {
     this.set(0, 0, 0);
     this.calls.length = 0;
-    this.lastAdd.clear();
     this.seen = false;
     this.rise = 0;
   }
@@ -179,11 +223,19 @@ export class Wanted implements WantedView {
    */
   update(dt: number, x: number, y: number, seen: boolean): void {
     this.time += dt;
-    for (let i = this.calls.length - 1; i >= 0; i--) {
+    // Du plus ancien au plus récent : l'ordre des signalements est celui des infractions.
+    for (let i = 0; i < this.calls.length; ) {
       const c = this.calls[i]!;
-      if (c.t > this.time) continue;
+      if (c.t > this.time) {
+        i++;
+        continue;
+      }
       this.calls.splice(i, 1);
-      this.apply(c.crime, c.x, c.y);
+      if (c.slot >= 0 && this.present && !this.present(c.slot, c.id)) {
+        this.dropped++;
+        continue;
+      }
+      this.apply(c.crime, c.x, c.y, c.count, c.at);
     }
     this.seen = seen && this.stars > 0;
     if (this.stars === 0) {
@@ -208,20 +260,45 @@ export class Wanted implements WantedView {
       this.changes++;
       this.radius = SEARCH_RADIUS[s] ?? 0;
       this.cool = 0;
+      // La piste est perdue : la tuerie et les gendarmes tués sont oubliés.
+      if (s === 0) this.forget();
     }
     this.escape = this.stars > 0 ? Math.min(1, this.cool / (ESCAPE_TIME[this.stars] ?? 1)) : 0;
   }
 
-  private apply(crime: Crime, x: number, y: number): void {
-    const rule = CRIMES[crime];
-    let add = rule.add;
-    if (add > 0) {
-      const last = this.lastAdd.get(crime);
-      if (last !== undefined && this.time - last < REPEAT_WINDOW) add = 0;
-      else this.lastAdd.set(crime, this.time);
+  /** Meurtres signalés comptés pour la tuerie en ce moment (diagnostic et tests). */
+  get spree(): number {
+    let n = 0;
+    for (const m of this.murders) if (this.time - m.at <= SPREE.window) n += m.count;
+    return n;
+  }
+
+  private forget(): void {
+    this.murders.length = 0;
+    this.copKills = 0;
+  }
+
+  /** Gravité d'une infraction, compte tenu de la tuerie et des gendarmes déjà tués. `at` : heure de l'infraction. */
+  private level(crime: Crime, count: number, at: number): number {
+    if (crime === "murder") {
+      // Deux signalements d'une même infraction (même heure : un témoin près du tireur, un autre près de la victime) ne s'additionnent pas.
+      const same = this.murders.find((m) => m.at === at);
+      if (same) same.count = Math.max(same.count, count);
+      else this.murders.push({ at, count });
+      for (let i = this.murders.length - 1; i >= 0; i--) if (this.time - this.murders[i]!.at > SPREE.window) this.murders.splice(i, 1);
+      const n = this.spree;
+      return n >= SPREE.five ? 5 : n >= SPREE.three ? 3 : CRIMES.murder.level;
     }
-    // Jamais de baisse : un niveau déjà au-dessus du plafond de l'infraction reste où il est.
-    const next = Math.max(this.stars, Math.min(rule.cap ?? MAX_STARS, Math.max(rule.min, this.stars + add)));
+    if (crime === "kill_cop") {
+      this.copKills += count;
+      return this.copKills >= COP_KILLS_5 ? 5 : CRIMES.kill_cop.level;
+    }
+    return CRIMES[crime].level;
+  }
+
+  private apply(crime: Crime, x: number, y: number, count: number, at: number): void {
+    // Le niveau est le plus grave atteint : jamais de baisse, jamais d'étoile pour une infraction qui n'est pas plus grave.
+    const next = Math.max(this.stars, Math.min(MAX_STARS, this.level(crime, count, at)));
     // Toute infraction signalée remet la piste à jour, même sans étoile de plus.
     this.lastX = x;
     this.lastY = y;
